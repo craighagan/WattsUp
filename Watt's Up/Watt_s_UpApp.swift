@@ -7,26 +7,106 @@
 
 import SwiftUI
 import IOKit.ps
-import Combine
 
-func getACChargerWatts() -> Int {
-    var ACwatts: Int = 0
-    if let ACDetails = IOPSCopyExternalPowerAdapterDetails() {
-        if let ACList = ACDetails.takeRetainedValue() as? [String: Any] {
-            guard let watts = ACList[kIOPSPowerAdapterWattsKey] else {
-                return ACwatts
+class PowerMonitor: ObservableObject {
+    @Published var chargingSpeed: Int = 0
+    @Published var chargingSpeedLabel: String = "Laptop not charging."
+    @Published var chargingUnit: String = "W"
+    @Published var chargingState: Bool = false
+
+    private var runLoopSource: CFRunLoopSource?
+
+    init() {
+        startMonitoring()
+        updatePowerState()
+    }
+
+    private func startMonitoring() {
+        let context = UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
+        runLoopSource = IOPSNotificationCreateRunLoopSource({ context in
+            guard let context = context else { return }
+            let monitor = Unmanaged<PowerMonitor>.fromOpaque(context).takeUnretainedValue()
+            DispatchQueue.main.async {
+                monitor.updatePowerState()
             }
-            ACwatts = Int(watts as! Int)
+        }, context).takeRetainedValue()
+
+        CFRunLoopAddSource(CFRunLoopGetMain(), runLoopSource, .defaultMode)
+    }
+
+    func updatePowerState() {
+        guard isCharging() else {
+            chargingSpeed = 0
+            chargingSpeedLabel = "Laptop not charging."
+            chargingState = false
+            updateDockIcon(nil)
+            return
+        }
+
+        chargingSpeed = getACChargerWatts()
+        chargingSpeedLabel = "Current negotiated charging speed is"
+        chargingState = true
+        updateDockIcon(chargingSpeed)
+    }
+
+    private func updateDockIcon(_ watts: Int?) {
+        guard let watts = watts, watts > 0 else {
+            NSApp.applicationIconImage = nil
+            return
+        }
+
+        guard let appIcon = NSImage(named: "AppIcon") ?? NSApp.applicationIconImage else {
+            NSApp.applicationIconImage = nil
+            return
+        }
+
+        let size = NSSize(width: 128, height: 128)
+        let image = NSImage(size: size, flipped: false) { rect in
+            appIcon.draw(in: rect)
+
+            let text = "\(watts)W"
+            let fontSize: CGFloat = watts >= 100 ? 42 : 50
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.boldSystemFont(ofSize: fontSize),
+                .foregroundColor: NSColor.white,
+                .strokeColor: NSColor.black,
+                .strokeWidth: -4.0,
+            ]
+            let attrString = NSAttributedString(string: text, attributes: attrs)
+            let textSize = attrString.size()
+            let textRect = NSRect(
+                x: (rect.width - textSize.width) / 2,
+                y: (rect.height - textSize.height) / 2,
+                width: textSize.width,
+                height: textSize.height
+            )
+            attrString.draw(in: textRect)
+            return true
+        }
+
+        NSApp.applicationIconImage = image
+    }
+
+    private func getACChargerWatts() -> Int {
+        guard let details = IOPSCopyExternalPowerAdapterDetails()?.takeRetainedValue() as? [String: Any],
+              let watts = details[kIOPSPowerAdapterWattsKey] as? Int else {
+            return 0
+        }
+        return watts
+    }
+
+    private func isCharging() -> Bool {
+        guard let powerSource = IOPSGetProvidingPowerSourceType(nil)?.takeRetainedValue() as String? else {
+            return false
+        }
+        return powerSource == kIOPMACPowerKey || powerSource == kIOPMUPSPowerKey
+    }
+
+    deinit {
+        if let source = runLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .defaultMode)
         }
     }
-    return ACwatts
-}
-
-func isCharging() -> Bool {
-    guard let powerSource = IOPSGetProvidingPowerSourceType(nil)?.takeRetainedValue() else {
-        return false
-    }
-    return powerSource as String == kIOPMACPowerKey || powerSource as String == kIOPMUPSPowerKey || powerSource as String == kIOPMUPSPowerKey
 }
 
 class AppDelegate: NSObject, NSApplicationDelegate {
@@ -43,51 +123,19 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct Watt_s_UpApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
-    @Environment(\.scenePhase) private var scenePhase
-
-    @State var chargingSpeed: Int = 120
-    @State var chargingSpeedLabel: String = "Current negotiated charging speed is"
-    @State var chargingUnit: String = "W"
-    @State var chargingState: Bool = false
-
-    private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+    @StateObject private var powerMonitor = PowerMonitor()
 
     var body: some Scene {
         WindowGroup {
-            ContentView(chargingSpeed: $chargingSpeed, chargingSpeedLabel: $chargingSpeedLabel, chargingUnit: $chargingUnit, chargingState: $chargingState)
-                .onAppear() {
-                    updatePowerState()
-                }
-                .onChange(of: scenePhase) { phase in
-                    if phase == .active {
-                        timer.upstream.connect().store(in: &cancellables)
-                    } else {
-                        timer.upstream.connect().cancel()
-                    }
-                }
-                .onReceive(timer) { _ in
-                    if scenePhase == .active {
-                        updatePowerState()
-                    }
-                }
-                .frame(width: 400, height: 300)
-                .fixedSize()
+            ContentView(
+                chargingSpeed: $powerMonitor.chargingSpeed,
+                chargingSpeedLabel: $powerMonitor.chargingSpeedLabel,
+                chargingUnit: $powerMonitor.chargingUnit,
+                chargingState: $powerMonitor.chargingState
+            )
+            .frame(width: 400, height: 300)
+            .fixedSize()
         }
         .windowResizability(.contentSize)
     }
-    
-    private func updatePowerState() {
-        if (!isCharging()) {
-            chargingSpeed = 0
-            chargingSpeedLabel = "Laptop not charging."
-            chargingState = false;
-            return
-        }
-        
-        chargingSpeed = getACChargerWatts()
-        chargingSpeedLabel = "Current negotiated charging speed is"
-        chargingState = true;
-    }
-    
-    @State private var cancellables = Set<AnyCancellable>()
 }
