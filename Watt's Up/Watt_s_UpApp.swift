@@ -29,15 +29,27 @@ func isCharging() -> Bool {
     return powerSource as String == kIOPMACPowerKey || powerSource as String == kIOPMUPSPowerKey || powerSource as String == kIOPMUPSPowerKey
 }
 
+class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            for window in sender.windows {
+                window.makeKeyAndOrderFront(self)
+            }
+        }
+        return true
+    }
+}
+
 @main
 struct Watt_s_UpApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @Environment(\.scenePhase) private var scenePhase
-    
+
     @State var chargingSpeed: Int = 120
     @State var chargingSpeedLabel: String = "Current negotiated charging speed is"
     @State var chargingUnit: String = "W"
     @State var chargingState: Bool = false
-    
+
     private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some Scene {
